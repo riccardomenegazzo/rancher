@@ -1,14 +1,17 @@
 package catalog
 
 import (
+	"errors"
 	"net/http"
 
+	"github.com/rancher/apiserver/pkg/apierror"
 	"github.com/rancher/apiserver/pkg/types"
 	catalogtypes "github.com/rancher/rancher/pkg/api/steve/catalog/types"
 	catalog "github.com/rancher/rancher/pkg/apis/catalog.cattle.io/v1"
 	"github.com/rancher/rancher/pkg/catalogv2/helmop"
 	"github.com/rancher/rancher/pkg/settings"
 	"github.com/rancher/wrangler/v3/pkg/schemas/validation"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	schema2 "k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/endpoints/request"
@@ -77,12 +80,15 @@ func (o *operation) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 
 	switch apiRequest.Link {
 	case "logs":
-		err = o.ops.Log(apiRequest.Response, apiRequest.Request,
-			apiRequest.Namespace, apiRequest.Name)
+		if logErr := o.ops.Log(apiRequest.Response, apiRequest.Request,
+			apiRequest.Namespace, apiRequest.Name); logErr != nil {
+			apiRequest.WriteError(logErr)
+		}
+		return
 	}
 
 	if err != nil {
-		apiRequest.WriteError(err)
+		writeOperationError(apiRequest, err)
 		return
 	}
 
@@ -97,6 +103,21 @@ func (o *operation) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			OperationNamespace: op.Namespace,
 		},
 	})
+}
+
+func writeOperationError(apiRequest *types.APIRequest, err error) {
+	// The API writer requires an APIError to retain a Kubernetes status code.
+	var statusErr apierrors.APIStatus
+	if errors.As(err, &statusErr) {
+		status := statusErr.Status()
+		if status.Code >= 400 && status.Code <= 599 {
+			err = apierror.NewAPIError(validation.ErrorCode{
+				Status: int(status.Code),
+				Code:   string(status.Reason),
+			}, status.Message)
+		}
+	}
+	apiRequest.WriteError(err)
 }
 
 // OnAdd is registered as a callback of a Kubernetes Informer.
